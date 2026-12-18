@@ -415,15 +415,21 @@ function render(pop){
   if(sel<0 || sel>=E.length-1) sel = E.length-1;
   drawChart(); drawHist();
 }
-function load(){ return api.call('getData').then(d=>{ const changed = JSON.stringify(d)!==JSON.stringify(DATA); DATA=d; if(changed) render(true); })
-  .catch(()=>{ $('msg').textContent='読み込めませんでした'; }); }
+const store = { get(k){ try{ return localStorage.getItem(k); }catch(e){ return null; } },
+  set(k,v){ try{ localStorage.setItem(k,v); }catch(e){} }, del(k){ try{ localStorage.removeItem(k); }catch(e){} } };
+/* 前回の中身を端末に覚えておき、開いた瞬間はそれを出してから最新に差し替える */
+const CACHE_KEY = 'shota_cache_v1';
+const saveCache = ()=>{ if(!isMock) store.set(CACHE_KEY, JSON.stringify(DATA)); };
+let pending = 0;
+function load(){ if(pending) return Promise.resolve();
+  return api.call('getData').then(d=>{ if(pending) return; const changed = JSON.stringify(d)!==JSON.stringify(DATA); DATA=d; saveCache(); if(changed) render(true); })
+  .catch(()=>{ if(!DATA.entries.length) $('msg').textContent='読み込めませんでした'; }); }
+if(!isMock){ try{ const c = JSON.parse(store.get(CACHE_KEY)||'null'); if(c && c.entries){ DATA=c; render(true); } }catch(e){} }
 load();
 setInterval(()=>{ if(!document.hidden && !$('scrim').classList.contains('on')) load(); }, 60000);
 document.addEventListener('visibilitychange', ()=>{ if(!document.hidden && !$('scrim').classList.contains('on')) load(); });
 
 /* ---------- 更新シート ---------- */
-const store = { get(k){ try{ return localStorage.getItem(k); }catch(e){ return null; } },
-  set(k,v){ try{ localStorage.setItem(k,v); }catch(e){} }, del(k){ try{ localStorage.removeItem(k); }catch(e){} } };
 let PIN = store.get('kokando_pin') || '';
 function toast(m){ $('toast').textContent=m; $('toast').classList.add('on'); setTimeout(()=>$('toast').classList.remove('on'),2000); }
 function open(){ $('scrim').classList.add('on'); $('pinErr').textContent=''; $('editErr').textContent='';
@@ -451,11 +457,16 @@ $('pinGo').onclick = ()=>{ const p=$('pin').value.trim(); if(!p) return; $('pinG
   api.call('checkPin',p).then(ok=>{ if(ok){ PIN=p; store.set('kokando_pin',p); showEdit(); } else $('pinErr').textContent='暗証番号が違います'; })
     .finally(()=>$('pinGo').disabled=false); };
 $('pin').addEventListener('keydown', e=>{ if(e.key==='Enter') $('pinGo').click(); });
-$('save').onclick = ()=>{ $('save').disabled=true;
-  api.call('addEntry', PIN, +$('slider').value, $('reason').value.trim())
-    .then(d=>{ DATA=d; sel=-1; showAll=false; $('scrim').classList.remove('on'); render(true); toast('記録しました'); })
-    .catch(e=>{ const m=(e&&e.message)||''; if(m.includes('暗証番号')){ PIN=''; store.del('kokando_pin'); $('editStep').hidden=true; $('pinStep').hidden=false; $('pinErr').textContent='暗証番号を入れ直してください'; } else $('editErr').textContent='保存できませんでした'; })
-    .finally(()=>$('save').disabled=false); };
+/* 記録は画面に先に反映し、保存は裏で行う。失敗したら元に戻して知らせる */
+$('save').onclick = ()=>{
+  const v = +$('slider').value, r = $('reason').value.trim(), before = DATA;
+  DATA = {...DATA, entries:[...DATA.entries, {t:Date.now(), v, r}]};
+  sel=-1; showAll=false; $('scrim').classList.remove('on'); render(true); saveCache(); toast('記録しました');
+  pending++;
+  api.call('addEntry', PIN, v, r)
+    .then(d=>{ DATA=d; saveCache(); sel=-1; render(false); })
+    .catch(()=>{ DATA=before; saveCache(); sel=-1; render(true); toast('保存できませんでした。もう一度入れてください'); })
+    .finally(()=>{ pending--; }); };
 
 /* ---------- 手元の見本だけ：段階の切り替えボタン ---------- */
 if(isMock){
